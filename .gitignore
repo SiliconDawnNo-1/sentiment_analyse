@@ -11,6 +11,9 @@ var/*
 !var/.gitkeep
 *.log
 
+# 本地 docker-compose 数据卷（docker-compose.yml 使用）
+volumes/
+
 # IDE
 .idea/
 

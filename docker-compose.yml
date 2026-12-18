@@ -1,0 +1,132 @@
+# sentiment_analyse 本地基础设施栈（与 ~/Desktop/code/rag-stack 隔离管理）
+# 来源：课程 12_舆情分析/资料/01_依赖配置和数据库脚本/docker_compose_v1.yaml
+#       按本机环境改写：镜像复用本机已缓存版本、端口本地化、数据卷落在本目录
+#
+# 与 rag-stack 的关系：
+#   - 两套栈使用相同宿主端口（19530/9091/9000/9001），**不可同时启动**
+#     停 rag-stack:  docker compose -f ~/Desktop/code/rag-stack/docker-compose.yml stop
+#     起本栈:        cd ~/iterative-project/sentiment_analyse && docker compose up -d
+#   - 数据完全隔离：本栈数据在 ./volumes/（已 gitignore），不碰 rag-stack 的 volumes
+#
+# 本机适配说明：
+#   - MySQL 不用容器：本机 /usr/local/mysql 的 MySQL 8 已在 127.0.0.1:3306 运行，
+#     root/12345678 + media_crawler 库与 .env 一致
+#   - Milvus 用本机已缓存的 v3.0.3（课程示例为 v2.5.5；要严格对齐可改 image tag 后 pull）
+#   - Attu 宿主端口 3081（课程用的 7000 被 macOS AirPlay 占用；3080 是 rag-stack 的 Attu）
+#   - 所有宿主端口只绑 127.0.0.1，不向局域网暴露
+
+name: sentiment-analyse
+
+x-milvus-image: &milvus-image milvusdb/milvus:v3.0.3
+
+services:
+  # 一次性卷归属修正（v3.0.3 官方迁移件，勿删；改属主后以 marker 防重跑）
+  milvus-volume-init:
+    image: *milvus-image
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        uid="$$(id -u milvus)"
+        gid="$$(id -g milvus)"
+        marker="/var/lib/milvus/.milvus-volume-owner-$${uid}-$${gid}"
+        if [ ! -e "$${marker}" ]; then
+          echo "Preparing /var/lib/milvus for $${uid}:$${gid}"
+          chown -R "$${uid}:$${gid}" /var/lib/milvus
+          touch "$${marker}"
+          chown "$${uid}:$${gid}" "$${marker}"
+        fi
+    volumes:
+      - ./volumes/milvus:/var/lib/milvus
+
+  # etcd - Milvus 元数据存储
+  etcd:
+    container_name: sentiment-etcd
+    image: quay.io/coreos/etcd:v3.5.25
+    restart: unless-stopped
+    environment:
+      - ETCD_AUTO_COMPACTION_MODE=revision
+      - ETCD_AUTO_COMPACTION_RETENTION=1000
+      - ETCD_QUOTA_BACKEND_BYTES=4294967296
+      - ETCD_SNAPSHOT_COUNT=50000
+    volumes:
+      - ./volumes/etcd:/etcd
+    command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    mem_limit: 512m
+
+  # MinIO - 对象存储（Milvus 数据存储）
+  minio:
+    container_name: sentiment-minio
+    image: milvusdb/minio:RELEASE.2024-12-18T13-15-44Z
+    restart: unless-stopped
+    environment:
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - ./volumes/minio:/minio_data
+    command: minio server /minio_data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    mem_limit: 512m
+
+  # Milvus Standalone
+  standalone:
+    container_name: sentiment-milvus
+    image: *milvus-image
+    command: ["milvus", "run", "standalone"]
+    restart: unless-stopped
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      MINIO_REGION: us-east-1
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+    volumes:
+      - ./volumes/milvus:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      start_period: 90s
+      timeout: 20s
+      retries: 3
+    ports:
+      - "127.0.0.1:19530:19530"   # gRPC
+      - "127.0.0.1:9091:9091"     # 健康检查
+    depends_on:
+      milvus-volume-init:
+        condition: service_completed_successfully
+      etcd:
+        condition: service_started
+      minio:
+        condition: service_started
+    # 不设 mem_limit：Milvus 靠缓存吃内存，硬限易 OOM 假死
+
+  # Attu - Milvus 可视化管理工具（http://127.0.0.1:3081）
+  attu:
+    container_name: sentiment-attu
+    image: zilliz/attu:v3.0.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3081:3000"
+    environment:
+      MILVUS_URL: standalone:19530
+      ATTU_AUTH_MODE: none   # 单用户模式：本地 127.0.0.1 绑定下免登录直达
+    depends_on:
+      standalone:
+        condition: service_started
+    mem_limit: 512m
