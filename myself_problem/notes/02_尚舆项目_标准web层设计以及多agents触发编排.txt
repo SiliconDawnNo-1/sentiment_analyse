@@ -1,0 +1,118 @@
+
+ 今日目标:
+
+ 一. 项目搭建
+
+   1.1 创建项目和基本结构
+       项目名: 0810_sentiment_analyse
+       基本结构:
+            app -> 接口
+            engines -> 驱动,agent业务
+            front   -> 前端
+            var     -> 日志/产生报告文件
+            main.py -> 项目启动文件
+            pyproject.toml / uv.lock -> 依赖管理和依赖版本锁  uv sync  uv add uv remove..
+   1.2 同步依赖文件
+       12舆情分析\资料\01依赖配置和数据库脚本` 复制 `pyproject.toml`、`uv.lock` 到项目根目录
+
+       uv sync  -> 默认同步dependencies  [项目必备的依赖]
+       uv sync --extra 分组名 -> 同步指定分组
+       uv sync --python=3.11.14 --all-extras   [ 所有 dependencies + 子分组 ]
+   1.3 导入配置文件
+       导入配置文件 `.env` 与 `.env.example`
+
+       数据库的地址信息(host / 账号 / 密码 -> 数据库名模型 )
+       四套模型参数 (统一一种模型即可 deepseek)
+       milvus向量数据库
+       嵌入式模型  bge-m3 1024 -> 指向本地地址(有)  |  bge-zh-1.5 小型嵌入式模型 (不用管 -> 下载)
+
+   1.4 准备私有化数据(insightAgent)
+       解释: 正常私有化数据是公司内部的数据! 但是我们没有公司! 所以我使用爬虫技术爬取数据!
+
+       insightAgent  -> 爬虫   -> UGC(用户数据)    -> 抖音/快手/小红书/微博......
+       mediaAgent    -> 安思派  ->(PGC)门户网站查询数据 -> 人民网 / CCTV .......
+
+
+       爬虫原理:
+          方式1: 爬取当日的全网热点 ->  https://newsnow.busiyi.world/ -> 今日热点 -> 切词 (1,2,3,4) -> 指定的平台爬取用户的反馈 (抖音 / 快手...) 视频的内容/评论内容 -> 落库
+          方式2: 关键字爬取   ->  主动输入关键字 -> 切词 (1,2,3,4) -> 指定的平台爬取用户的反馈 (抖音 / 快手...) 视频的内容/评论内容 -> 落库
+
+       使用步骤:
+          1. 打开项目 open ->  12_舆情分析\代码\爬虫代码\crawler
+          2. 修改配置文件
+
+            # ====================== 数据库配置 ======================
+            DB_DIALECT=mysql
+            DB_HOST=localhost
+            DB_PORT=3306
+            DB_USER=root        -> 账号和密码信息
+            DB_PASSWORD=your_password
+            DB_NAME=media_crawler  <- 往这里爬取  正式项目的数据库名称一样
+            DB_CHARSET=utf8mb4
+
+            # ====================== 爬虫 LLM 配置（话题提取用）======================
+            # 支持 OpenAI 兼容接口（DeepSeek、通义千问等）
+            CRAWLER_LLM_API_KEY=sk-xxxxxxxx
+            CRAWLER_LLM_BASE_URL=https://api.deepseek.com
+            CRAWLER_LLM_MODEL_NAME=deepseek-chat
+
+            # ====================== 新闻 API 配置 ======================
+            NEWS_API_BASE_URL=https://newsnow.busiyi.world
+
+            # ====================== 爬取参数默认值 ======================
+            CRAWLER_MAX_KEYWORDS=2
+            # 每个关键词最多翻 2 页」
+            CRAWLER_MAX_NOTES=2
+            CRAWLER_LOGIN_TYPE=phone
+
+          3. 同步依赖
+             uv sync
+          4. 准备数据库
+             库 -> 手动创建 ->  media_crawler_v3 (名称 项目配置一致即可)
+             库需要手动创建 / 表 和 数据插入是爬虫项目进行的!
+          5. 启动项目爬取内容
+             python后端: uv run uvicorn app.web.main:app --host 0.0.0.0 --port 9000 --reload
+                        uvicorn.run("app.web.main.app",host="0.0.0.0",port=9000)
+             前端项目:  cd  /front...
+                       没有安装过 npm i
+                       运行  npm run dev
+          6. 打开前端页面使用爬虫即可
+              http://localhost:5173/
+              步骤1:  设置 / 修改数据库名 / 初始化 -> 创建好对应的表
+              步骤2:  爬取热点数据  /  爬虫控制 / 完整流水线 -> 抖音和微博  数量少 2 2 -> 修改项目中api_key
+              步骤3:  刷新 -> 数据库
+
+          扩展:
+             1. 不想爬
+                SQL 脚本位于 `12_舆情分析\资料\01依赖配置和数据库脚本\sql`，共 4 个文件：
+             2. 对爬虫项目了解
+                熟悉爬虫项目页面
+                爬虫项目支持api调用 -> 定时任务
+   1.5  安装和启动milvus
+        将配置文件 docker_compose_v1.yaml -> 粘贴到 虚拟机
+        cd 文件所在的文件夹
+        docker compose -f 文件名 up -d
+        docker compose -f 文件名 down
+        milvus / milvus attu
+        测试: 访问 ip地址:7000 -> attu  /  点击链接 -> milvus
+
+        检查下 milvus的配置文件即可 .env
+
+   1.6 git管理项目和代码提交
+
+       步骤1: 添加忽律文件
+       步骤2: 项目本地git管理
+       步骤3: 提交到远程仓库 gitee  [开源]
+       步骤4: 将项目可视化地址(浏览器地址) -> 在线文档
+      【腾讯文档】0810_尚舆项目gitee地址
+       https://docs.qq.com/sheet/DTkhuVnNYeWp3bkJO?tab=BB08J2
+
+ 二. 标准web层开发设计
+
+ 三. 配置管理接口实现
+
+ 四. 前置环境准备(日志/模型/重试器)
+
+ 五. 双AGENTS异步编排设计方案
+
+
