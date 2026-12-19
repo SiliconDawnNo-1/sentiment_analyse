@@ -158,6 +158,18 @@ sentiment_analyse/
 
 ---
 
+## 工程门禁（AI Coding Gates）
+
+本项目以 [ai-coding-gates](https://github.com/SiliconDawnNo-1/home_repo/tree/master/workflow/ai-coding-gates)（Python 后端 AI Coding 门禁 kit）作为工程规范，仅引用链接、不复制 kit 文件。其三条不变量：
+
+1. **规则只存项目 `pyproject.toml`**（真源 `rules.snippet.toml`）
+2. **验证只有一个入口 `verify.sh`**——各 harness 的 Stop hook、git pre-commit、CI 调同一个入口
+3. **每条门禁都被 `selftest.sh` 用「故意违规」测过**，没被测过的规则不算存在
+
+门禁覆盖：banned-api、import-linter 分层契约、pyright、ruff lint/format、pytest-socket 禁网、请求契约测试。接入方式见 kit README（三步）；当前项目尚未接入。
+
+---
+
 ## 文档
 
 - [配置模块接口实现](docs/Interface/配置模块接口实现.md) —— 配置读写接口需求、约束与 Schema 说明
