@@ -1,0 +1,320 @@
+
+
+分析自定义多AGENTS前置分发流程:
+
+    目标: 前端 -> 搜索关键字请求 -> 后端接口 -> 任务(agent)调度器 -> 双路检索(media/insight_agent)
+    重点: 受控多agent自定义AGENTS调用和编排!!!
+
+一. 前置公共设施准备工作
+   1.1 统一日志组件管理
+      1 日志工具封装的方案
+        为啥使用日志工具类?  日志 -> 程序运行过程的体现   3 -> 日志代码 / 7 -> 程序代码
+        日志使用方式:  1.  print ... 打印到控制台
+                     2.  loguru  logger   优势1: 级别控制(debug info warning error exception)
+                                          优势2: 多输出的位置(sink)渠道  logger sink -> 控制台  sink -> 文件  sink -> 自定义输出
+        单agent场景下的日志封装: 1. 获取loguru logger对象 (全局单例)  2. 修改输出的配置 (sink log.txt 格式 级别...)  3. 在任意位置 再次到logger .info ...
+        需求: 多agent场景下的日志封装: media/insight/host/report -> 不同的agent输出到不同的文件日志 -> log.txt
+
+        media_agent                                                         logger.info -> media.log
+        insight_agent                                                       logger.info -> insight.log
+                            ->  from loguru import logger ->  同一个对象 ->   .....
+        host_agent
+        report_agent
+
+        实现设计:
+           1. 实例化不同的对象
+                 media_logger       ->  一套配置文件  ->  专属的位置
+                 insight_logger
+                 host_logger
+                 report_logger
+                    |
+                 media_agent ->  from  common.logger import media_logger     media_logger.info ...
+           2. 依然使用一个实例还是全局对象 from loguru import logger
+                 上下文环境
+                    logger
+                 上下文环境
+                    logger
+
+      2 日志工具类修改和实现 [导入]
+        位置: engines/common/logger
+
+        实现原理: 多套上下文 -> 会创建多个sink -> 每套上下文role相同 -> role 进行过滤和筛选
+
+        insight_agent
+                     --> insight -->
+                                     sink 内部role = insight
+                                                                filter =  role  == 内部role
+                                     sink 内部role = media
+                     --> media  -->
+        media_agent
+
+
+        from contextlib import contextmanager
+        from pathlib import Path
+        from loguru import logger
+        from engines.contracts.agent_rules import ROLE_KEY
+        from engines.contracts.settings import get_settings
+
+        @contextmanager
+        def route_logs_by_role(role: ROLE_KEY):
+            """根据 Agent 的角色分发日志"""
+            handler_id = None                      # 统一用 handler_id，和 logger.add 返回值同名
+            settings = get_settings()
+            LOG_DIR = Path(settings.LOG_DIR)
+
+            with logger.contextualize(role=role):
+                try:
+                    LOG_DIR.mkdir(parents=True, exist_ok=True)
+                    handler_id = logger.add(       # 这里返回的 id 存进 handler_id
+                        str(LOG_DIR / f"{role}.log"),
+                        format=(
+                            "{time:YYYY-MM-DD HH:mm:ss} | {level} | "
+                            "[{extra[role]}] {name} - {message}"
+                        ),
+                        level="INFO",
+                        encoding="utf-8",
+                        rotation="1 MB",
+                        # 开启 filter：只有带 role 且等于当前 role 的记录才进这个文件
+                        filter=lambda record: record["extra"].get("role") == role,
+                    )
+                    yield
+                finally:
+                    if handler_id is not None:     # 用同一个变量判断
+                        logger.remove(handler_id)  # 用同一个变量移除，sink 干净释放
+      3 扩展: 封装上下文函数
+
+           上下文 - 上下文函数 - 上下文环境  : 一套「进入前做准备，退出后做清理」的代码模板
+               场景1: 前置初始化和使用资源释放
+               场景2: 单例对象,不同场景下需要不同的配置
+
+           例如:
+                f = open("地址")
+                f.write / read
+                f.close()
+
+                with open("地址") as f : -> with  使用上下文函数 / 使用上下文环境!    <-  open("地址")
+                   f.write / read
+                   f.write / read
+                   f.write / read
+                   f.write / read
+                   f.write / read
+                --- 退出后的清理
+
+                async with session_factory() as session:
+                   session.scalars / execute....
+                --- commit /  close
+
+           思路:
+                @asynccontextmanager
+                @contextmanager
+                async 修改日志配置上下文函数(role:str)
+                    path = "{role}.log"
+                    ....
+
+                with 修改日志配置上下文函数("media") as logger:
+
+                     logger.info -> media
+
+                with 修改日志配置上下文函数("insight") as logger:
+
+                     logger.info -> insight
+           语法:
+              1. 通过重写 __enter__ + __exit__ 函数 -> 不推荐
+              2. 通过装饰器 @contextmanager
+
+           装饰器伪代码演示:
+              声明上下文函数
+                 @contextmanager
+                 def logger_file_by_role(role:str):
+
+                     sink_id = logger  前置修改 role -> 除了文件位置不同其他都一样!  f{role}.log -> sink
+
+                     yield   -> with 下的代码
+                     yield logger  -> with 下的代码
+
+                     logger.remove(sink_id)
+
+                 # from loguru import logger:
+
+                 with logger_file_by_role(role="insight") as logger :
+
+                     logger.info -> insight.log
+
+      4 loguru sink通道说明
+
+        解释: loguru logger对象设置为全局单例!  我们可以添加不同的sink通道! 使用同一个对象输出的不同的位置!
+                         sink
+                logger   sink
+                         sink
+        三种sink:
+             控制台  :  开发调试
+             文件输出:  生产环境
+             函数回调 : 1. 自定义输出的位置 2. 利用日志位置融合sse代码
+        语法:
+             logger.remove() -> 清空所有sink 默认有控制台,格式不满意
+             logger.remove(sink_id) -> 清空指定sink
+
+             logger.add(
+               sink=sys.stderr, 控制台
+               sink="xxx.log"   文件位置 文件输出
+               sink=函数         函数回调
+               level="最低输出级别 debug / info "
+               format="输出格式"
+               filter="过滤条件 == 上下文环境 ..."
+             )
+
+   1.2 统一大模型组件管理
+      1 封装的目标
+
+        单agent/项目一套模型:  1套模型的配置 -> langchain    [ chatopenai / deepseek... ]  <- [ init_chat_model ] - 执行返回文本...
+        多agent/项目多套模型:  4套模型的配置 -> 4套供应商  -> init_chat_model -> 4个模型的客户端 -> 执行文本 | 执行返回结构化对象
+
+      2 封装实现
+
+        注意: `engines/contracts/agent_rules.py` [粘贴进来]
+        位置: engines/common/llm.py
+
+         4套模型的配置
+         class ModelUtils:
+
+
+            model_name / provider  / url / key
+
+            ModelUtils("insight")  -> 1
+            def __init__(self,role:[1,2,3,4]):
+                model_name / provider  / url / key -> settings
+
+            ModelUtils.from_role("insight") -> 2
+            @classmethod
+            def from_role(cls, role: ROLE_KEY) -> LLMClient:
+                model_name / provider  / url / key -> settings
+                return cls(
+                   x
+                   x
+                   x
+                   x
+                )
+
+            # 1. 上下文
+            # 2. @lru_cache
+            # 3. 对象中加载 - 对象 4次
+            def init_model(role: [1,2,3,4]) -> init_chat_model模型对象
+                role -> 加载配置文件 -> model_name / provider  / url / key
+                model_name / provider  / url / key
+                model
+
+            def build(human_message,system_message) -> list[BaseMessage]
+                return [
+                   SystemMessage(content=system_message),
+                   HumanMessage(content=human_message)
+                ]
+
+            def invoke_text(user_prompt:str) -> 模型 执行 返回执行结果
+                HumanMessage
+                response = model.ainvoke(HumanMessage)      # rag项目 -> 导入-> 主体识别 -> md内容 -> 模型 -> item_name  ""
+                return response.content
+
+            def invoke_object(user_prompt:str) -> 模型 执行 返回结构化对象
+                HumanMessage
+                模型的结构化手段                               # rag项目 -> 检索 -> 节点1: 意图识别 -> 问题 item_name | 问题 重写  ->  1. 提示词 示例: {{ item_name:xx, xx:xx}}  2. chain = model | JsonOutparse()  3. dict = chain.invoke(xx)
+                return 结构化对象 (dict / obj / [])
+
+         model_utils = ModelUtils()
+
+         model_utils.init_model() -> 专属的model
+
+      3 结构化输出method总结
+
+        声明要输出的数据类型
+
+        structured_output = model.with_structured_output(
+            schema=object_model,  # 输出的目标对象类型
+            method="function_calling", # 输出类型结构的方法 json_mode / function_calling / json_schema
+        )
+
+        json_mode 向提示词装类型的json模板! 提示词约束! 约束力最弱,但是支持最广
+        function_calling 将结构伪装成一个工具函数,需要数据装到参数上,诱导模型调用,函数中进行拼接 成功率很高
+        json_schema 调用模型自带的api参数! 强制限制模型返回对应数据结构! 支持力度少差!
+
+        开发中选择谁: 从约束能力强的去试 ! 建议: function_calling
+
+        obj : T = await structured_output.ainvoke(messages)
+
+      4 泛型的简单了解
+
+        泛型: 函数泛型 ( Type[T]) -> T   不加一点不影响执行! 泛型编程的时候提供可视化的支撑和自动代码提示词!
+
+        对象 =  结构化生成器.invoke()
+        对象.没有方法提示 .erdaye()  有 -> 对象 什么类型 -> 对象.提示
+
+        泛型使用:
+           1.声明泛型
+              from typing import TypeVar, Generic, Type
+              T = TypeVar("T" -> 输出的类名 , bound=BaseModel  -> 泛型上限的! 泛型的爸爸 )
+
+           2.使用泛型(函数泛型 / 类泛型)
+             类:
+              ToolRuntime[Generic[T]]  -> 类中属性或者函数有不确定的类型!
+                context:T
+
+              runtime:ToolRuntime[User]
+              runtime.context. 提示词
+
+              UpdateConfigRequest(RootModel[dict[str,Any]])
+
+                 RootModel[Generic[T]]
+                    root: T
+
+            函数: 参数 返回值
+              def 函数(x:type[T]) -> T
+
+            泛型的使用步骤: 1. 声明类型  2.使用明确 3. T 以为已经明确了泛型! 所以直接可以使用了!
+
+   1.3 重试器和模型重试修改
+      1. 导入重试器
+         位置: engines/common/retrier.py
+      2. 模型调用添加重试器装饰器
+         engines/common/llm.py  text / object
+      3. 自定义装饰器
+         装饰器: 闭包  函数 套 函数
+
+         from functools import wraps
+
+         def my_decorator(param):                 # ① 最外层：收装饰器参数
+            def decorator(func):                 # ② 中间层：收原函数
+                @wraps(func)                     # ③ 保留原函数名、docstring
+                def wrapper(*args, **kwargs):    # ④ 最内层：替代原函数的新函数
+                    # 前置逻辑（可以用 param）
+                    result = func(*args, **kwargs)   # ⑤ 真正调用原函数
+                    # 后置逻辑（可以用 param）
+                    return result
+                return wrapper                   # ④ 把包装函数交出去
+            return decorator                     # ② 把真正的装饰器交出去
+
+         装饰器 vs 上下文函数 : 闭包
+           上下文函数: 函数内的业务!   函数(){  --  ---  -> 上下文函数 }
+             例如: 生命周期管理 开启 - 释放
+           装饰器   : 函数外部的业务! 装饰器 函数(){ --- ----}    -> 非核心代码冗余 -> 提取到装饰器 批量添加!
+             例如: 日志 时间统计 异常处理 权限校验
+
+      25分钟! 14:30
+
+二. 多agent运行骨架和搭建
+   2.1 多agent调用架构图解
+   2.2 任务管理器 [task_manager]
+   2.3 统一agent入口添加  [agent -> 异步函数 -> 执行 agent ]
+   2.4 多agent调用编排器 [ agent_orchestrator]
+   2.5 media/insight_agent 添加测试代码
+
+三. research启动服务web模块实现和整体测试
+   3.1 接口分析
+   3.2 定义对应schema
+   3.3 定义service函数
+   3.4 定义Depends部分
+   3.5 定义router路由
+   3.6 将路由挂载到app
+   3.7 启动测试
+
+
+
+
