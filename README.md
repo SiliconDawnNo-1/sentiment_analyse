@@ -91,8 +91,13 @@
 | 配置管理接口（白名单查询、`.env` 热更新、密钥脱敏、缓存重载） | ✅ 已落地 |
 | Settings 全局配置模型 / loguru 分角色日志 | ✅ 已落地 |
 | 本地 Milvus 独立 docker-compose 栈 + `.env.example` 模板 | ✅ 已落地 |
-| 契约层 / 事件总线 / LLM 客户端 / 重试 | 🚧 规划中 |
-| insight_agent / media_agent / host_agent / report_engine | 🚧 规划中 |
+| 公共底座：`LLMClient`（文本 / 结构化输出）、`@with_retry` 指数退避、`save_report` 落盘、任务管理器 | ✅ 已落地 |
+| 契约层：角色元数据 `ROLE_INFOS` / 证据契约 `EvidenceDocument` + 证据渲染 | ✅ 已落地 |
+| 研究任务链路：`POST/GET /api/research` → 后台异步调度双 Agent（Agent 入口为占位桩） | ✅ 骨架已落地 |
+| insight 私域检索数据层：四表关键词召回、Milvus dense+sparse 混合检索、BGE-M3 编码、离线全量同步 | ✅ 数据层已落地 |
+| 事件总线 / 章节五维契约 / Prompt 模板 | 🚧 规划中 |
+| insight_agent LangGraph 节点（重排 / 路由 / 准备 / 逐章写作 / 汇总） | 🚧 规划中 |
+| media_agent 检索层与节点 / host_agent 裁判 / report_engine | 🚧 规划中 |
 | SSE 进度推送 / 前端 / 爬虫数据接入 | 🚧 规划中 |
 
 ---
@@ -112,7 +117,12 @@ docker compose up -d      # Attu: http://localhost:8000，Milvus: localhost:1953
 # 4. 启动服务
 uv run uvicorn app.app:app --reload --port 5000
 # OpenAPI 文档: http://localhost:5000/docs
+
+# 5. （可选）离线全量同步：MySQL 四表 → BGE-M3 向量化 → Milvus
+uv run python -m engines.insight_agent.repositories.sync.synchronizer
 ```
+
+> 向量检索默认关闭（`INSIGHT_VECTOR_ENABLED=False`），需先完成第 5 步全量同步再开启。
 
 > 本地环境注意：LLM 统一走 OpenAI 兼容网关（默认 opencode Go），chat 请求需带 `x-opencode-session` 请求头；详见 `.env.example` 注释。
 
@@ -122,10 +132,14 @@ uv run uvicorn app.app:app --reload --port 5000
 |---|---|---|
 | GET | `/api/config` | 读取白名单配置，`*_API_KEY` 仅返回 `****` + 末 4 位 |
 | POST | `/api/config` | 白名单内 key 写入 `.env` 并重载内存配置；非法 key 直接拒绝 |
+| POST | `/api/research` | 提交研究主题 `{"query": "..."}`，创建任务并立即返回 `task_id`，后台异步调度 insight/media |
+| GET | `/api/research?task_id=...` | 读取该任务 `var/{task_id}/{insight,media}/report.md` 产物 |
+
+> 当前 insight / media Agent 入口为占位桩（写入固定占位 `report.md`），编排链路与检索数据层已就绪。
 
 ### 规划接口
 
-`POST /api/research` · `GET /api/research/results` · `GET /api/events/stream` (SSE) · `GET /api/host/discussion` · `GET /api/report/status` · `POST /api/report/generate` · `GET /api/report/result/{generation_id}` · `GET /api/report/download/{generation_id}/{file_type}`
+`GET /api/events/stream` (SSE) · `GET /api/host/discussion` · `GET /api/report/status` · `POST /api/report/generate` · `GET /api/report/result/{generation_id}` · `GET /api/report/download/{generation_id}/{file_type}`
 
 ---
 
@@ -137,15 +151,18 @@ sentiment_analyse/
 │   ├── app.py              # FastAPI 装配入口
 │   ├── dependencies.py     # 依赖注入单例
 │   ├── exceptions/         # 全局异常处理器
-│   ├── routers/rest/       # REST 路由（config_router …）
+│   ├── routers/rest/       # REST 路由（config_router、research_router）
 │   ├── schemas/            # Pydantic 出入参契约
-│   └── services/           # 业务服务（config_service …）
+│   └── services/           # 业务服务（config_service、research_service）
 ├── engines/                # 核心引擎层
-│   ├── contracts/          # 配置 Settings、契约定义
-│   ├── common/             # 日志、事件总线、LLM 客户端、落盘
-│   ├── orchestration/      # 异步调度（规划）
-│   ├── insight_agent/      # 私域研究员（规划）
-│   ├── media_agent/        # 公域研究员（规划）
+│   ├── contracts/          # Settings、角色元数据（agent_rules）、证据契约（evidence）
+│   ├── common/             # LLM 客户端、重试、日志、报告落盘、任务管理器
+│   ├── orchestration/      # 异步调度与切面（agent_orchestrator）
+│   ├── insight_agent/      # 私域研究员
+│   │   ├── agent.py        # Agent 入口（占位桩）
+│   │   ├── repositories/   # MySQL 关键词召回、Milvus 向量检索、离线同步（sync/）
+│   │   └── tools/          # 连接管理、SQL、行映射、证据容器、向量编码/集合构建
+│   ├── media_agent/        # 公域研究员（占位桩，规划中）
 │   ├── host_agent/         # 主持人裁判（规划）
 │   └── report_engine/      # 报告引擎（规划）
 ├── front/                  # 前端（Vue 3 + Vite，规划）
@@ -177,6 +194,7 @@ sentiment_analyse/
 
 ## 技术亮点速览
 
+- **模型接入**：`LLMClient.from_role` 按角色读独立模型配置；结构化输出走 `function_calling`，Kimi/Moonshot 自动关闭 thinking；`@with_retry` 指数退避，4xx（除 429）不重试
 - **混合检索**：MySQL 四表 `UNION ALL` 关键词召回 × Milvus BGE-M3 dense + sparse 召回，RRF 融合后按 `0.6×(0.5·db + 0.5·vector) + 0.4×热度` 重排
 - **证据契约**：`EvidenceDocument`（不变本体）与 `RetrievalMeta`（可变召回元信息）分离，`doc_id = platform:table:pk`
 - **Host 防幻觉三件套**：`section_key` 强制覆盖、`mark_judged` 仅在裁决成功落库后更新、状态快照裁剪
