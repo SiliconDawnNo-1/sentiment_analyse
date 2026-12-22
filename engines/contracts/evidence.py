@@ -4,7 +4,6 @@ from typing import Any
 
 @dataclass(slots=True)
 class Engagement:
-
     likes: float
     comments: float
     shares: float
@@ -32,13 +31,11 @@ class EvidenceDocument:
 
 @dataclass(slots=True)
 class RetrievalMeta:
-
     matched_queries: list[str] = field(default_factory=list)
     channel_scores: dict[str, float] = field(default_factory=dict)
 
 @dataclass(slots=True)
 class EvidenceRecord:
-
     document: EvidenceDocument
     retrieval: RetrievalMeta = field(default_factory=RetrievalMeta)
 
@@ -48,18 +45,19 @@ class EvidenceRecord:
 
 @dataclass(slots=True)
 class EvidenceContext:
-
     retrieval_text: str = ""
     evidence_text: str = ""
 
 def build_evidence_context(
-    retrieval_text: str,
-    records: list[EvidenceRecord],
-    max_rendered: int,
+        retrieval_text: str,
+        records: list[EvidenceRecord],
+        max_rendered: int,
 ) -> EvidenceContext:
     return EvidenceContext(
         retrieval_text=retrieval_text,
-        evidence_text="\n\n".join(_render_evidence_records(records[:max_rendered])),
+        evidence_text="\n\n".join(
+            _render_evidence_records(records[:max_rendered])
+        ),
     )
 
 def _render_evidence_records(records: list[EvidenceRecord]) -> list[str]:
@@ -77,7 +75,7 @@ def _render_evidence_record(record: EvidenceRecord, evidence_number: int) -> str
         ("内容", _truncate_content(document.content)),
         ("发布时间/抓取时间", document.published_at),
         ("热度分", document.hotness_score),
-        ("互动数据", _render_engagement(document.engagement)),
+        ("互动数据", _render_engagement(document.engagement))
     )
     lines = [f"[证据 {evidence_number}]"]
     lines.extend(f"{label}: {value}" for label, value in fields if value)
@@ -90,10 +88,10 @@ def _truncate_content(content: str, max_length: int = 3000) -> str:
 
 def _render_engagement(engagement: dict[str, Any]) -> str:
     values = (
-        ("点赞", engagement.get("likes")),
-        ("评论", engagement.get("comments")),
-        ("转发", engagement.get("shares")),
-        ("收藏", engagement.get("collects")),
-        ("回复", engagement.get("replies")),
+        ("点赞", engagement.get('likes')),
+        ("评论", engagement.get('comments')),
+        ("转发", engagement.get('shares')),
+        ("收藏", engagement.get('collects')),
+        ("回复", engagement.get('replies')),
     )
     return " / ".join(f"{label} {value}" for label, value in values)

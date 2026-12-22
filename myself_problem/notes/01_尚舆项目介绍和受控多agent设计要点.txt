@@ -1,0 +1,57 @@
+https://gitee.com/zhao-weifeng/0810_sentiment_analyse/blob/master
+
+一. 项目介绍和项目子AGENTS设计
+
+    尚舆: 根据搜索关键字, 进行双通道数据检索! 再数据主持人研判!最终生成舆情报告!!
+         涉及了四个AGENTS, 并且受控类多AGENTS, 自己设计了异步调度任务,数据契约,AGENTS之间的通信设计!
+
+    第一类: 并行数据检索类  AGENTS设计的数量 N 不同的渠道
+         InsightAgent : 私域数据检索 -> 代表 -> 公司内部的数据
+         MediaAgent : 公域数据检索 -> 代表 -> 外部的数据 (群众/官方)
+    第二类: 多路数据综合研判 1
+         HostAgent  : 数据对比研判!
+    第三类: 最终决策和落盘 1
+         ReportAgent : 综合上面的所有的产物进行最终的报告落地!!
+
+二. 受控和自主多AGENT的区别
+
+    自主多AGENTS: 由模型决定最终调用链! 每次提示词不同,调用流程不同!  优点: 开放 , 做数据契约 , AGENTS之间通信  缺点: 太开放 黑盒
+    受控多AGENTS: 自主定义DAG(有向无环图) , 模型只是充当部分工具能力!  优点: 可控  缺点: 不开放
+
+三. 受控类多AGENTS核心1: 数据契约
+
+
+    InsightAgent
+                  ->  数据契约 (数据格式) (数据格式方便后续对接)     ->  HostAgent
+    MediaAgent
+
+
+    五个维度: 事件背景 ,  舆情热度 , 公众感情 , 平台和群体差异  ,  深层原因和影响
+
+四. 受控类多AGENTS核心2: 数据通信
+
+    "解耦"  -> A -> B -> 最直接方法调用  B.方法() -> 强耦合
+              A -> 1-> 事件总成 [MQ] 1 -> 1 -> B 1
+
+    事件通信: 用于过程 进行中....
+
+    InsightAgent
+                    ->  事件 -> HostAgent
+    MediaAgent
+
+    HostAgent       ->  事件 -> fastapi层 -> sse -> 前端
+
+    InsightAgent
+                    ->  事件 -> fastapi层 -> sse -> 前端
+    MediaAgent
+
+
+    产物通信: 最终结果
+
+    InsightAgent    -> md
+    MediaAgent      -> md           ->  产物 ->  ReportAgent -> 最终报告
+    HostAgent       -> 研判.md
+
+    fastapi -> sse / websocket  ->  前端
+
+五. 项目其他落地场景说明

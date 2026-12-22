@@ -1,15 +1,15 @@
-import asyncio
+import asyncio, time
 
-async def foo():
-    print("foo 开始")
-    await asyncio.sleep(5)
-    print("foo 结束")
-    return 42
+async def task(name, delay):
+    print(f"{time.perf_counter():.2f} {name} 开始")
+    await asyncio.sleep(delay)
+    print(f"{time.perf_counter():.2f} {name} 结束")
 
 async def main():
-    print("main before")
-    t = asyncio.create_task(foo())
-    print("main after create_task")
-    print("main got")
+    await asyncio.gather(
+        task("A", 1.0),
+        task("B", 1.0),
+        task("C", 1.0),
+    )
 
 asyncio.run(main())

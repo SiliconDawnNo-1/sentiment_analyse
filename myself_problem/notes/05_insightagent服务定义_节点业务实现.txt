@@ -1,0 +1,182 @@
+
+一. insight执行流程和langgraph简单回顾
+
+  1.1 理解insight实现的四步骤
+      流程1: 双路检索  mysql [es] 体现的关键字检索(字面) + milvus 体现的是语义的匹配(内涵) 融合排序 + 归一化处理等等
+      流程2: 数据5维契约 + 证据维度划分  体现受控类多AGENTS并发子agent需要设计固定的数据契约 , 使用语义+关键进行证据划分  减少模型的调用 提升访问效率
+      流程3: 循环处理每个维度章节生成   循环边 + 维度证据使用生成维度的报告
+      流程4: 维度报告汇总生成整体报告信息 + 落盘
+
+  1.2 具体insight实现7个节点
+
+      节点1: 双路证据检索(mysql + milvus)
+      节点2: 去重和排序处理
+      节点3: 维度的证据分配
+      节点4: 循环处理前准备 证据实体 + 数据高分切割
+      节点5: 循环边 逐一处理维度报告
+      节点6: 汇总生成总体报告
+      节点7: 数据落盘存储
+
+  1.3 回顾langgraph的使用
+
+      1. 细节1  state定义一种类型  字典 / 严格模式 / 嵌套声明
+      2. checkpointer相关的函数以及实现时间旅行
+         判断有没有执行完毕:  state = 图 / agent . get_state(config)
+                                 .next -> () 执行完毕  ("下一个节点名") 有
+                                .values 当前state数据
+                                .config ->  实现时间旅行
+         获取历史超步:  get_state_history(config)  超步的数量 = 节点 + 2 (特殊情况除外 并行节点和循环节点)
+
+         时间旅行:  1. history[ 0 最新 -> 1 ] . config  2. 再次执行 invoke(input=None,config=history.config)
+
+         人机交互:  1. 交互的节点内 添加  第二次执行的返回结果 = interrupt( " 对外传递的信息 {} " )
+                   2. 先第一次执行  - interrupt()
+                   3. 从第一次的结果中获取人机交互的传递数据
+                      current_state =  result.get_state(config)
+                      current_state.next values config
+                      interrupts = current_state.interrupts = Interrupt(value="对外的信息")
+                  4. 不为空 业务逻辑 interrupts  = 同意还是拒绝等等
+                  5. 第二次执行  invoke(Command(resume="审批结果"),config=current_state.config)
+                  6. 从人机交互节点再次执行 ->  同意  1  条件边 -> 下一个节点   拒绝 2  条件边 -> 拒绝处理节点  -> end
+     3. 子图使用
+
+        场景: 1. 重复业务的封装  2. 多AGENTS融合
+
+        语法1: 独立子图  主图的节点中 invoke执行子图     子图和主图就是调用关系,在state / langgraph技术层面没有关联!
+        语法2: 子图 -> none   子图充当主图的节点        真正图的关系了! 在state / langgraph技术层面有强关联!
+     4. 常见的面试题
+
+        今晚重点回顾下 langgraph和langchain内容 + 面试题
+
+二. insight业务存储对象设计(state/context)
+
+   2.1 insight_graph的state设计
+       state 四大类:  input_state [invoke -> 第一个节点参数]  output_state [最后一个节点]
+                    context_state [只读不改,上下文支撑]   state_schema [图的流转数据 可读可改] [节点之间接收和响应]
+
+       1. context_schema : ResearchRunContext 运行时上下文  [insight/media]
+       位置: `engines/common/research_graph_runtime.py`
+
+            task_id / role / query / llm_client / output_dir ..
+
+
+       2. media和insight运行时的数据state公共部分  [insight/media]
+       位置: `engines/contracts/research_graph_state.py`
+
+        state
+
+         task_id
+         role       ->  方便打印日志 logger.info("本次的结果为: {state}")
+         query
+
+         sections : list[SectionStateT]
+         cursor : int     0  1 2 3 4  -> 记录每个维度的循环节点
+         final_report : str  -> media/insight最终的报告
+
+       SectionState  3   章节英文 章节的中文  章节的总结报告
+
+       SectionStateT  = TypeVar("SectionStateT",bound=SectionState)
+
+      3.insight专属 state extents 公共state
+       位置: engines/insight_agent/state.py
+
+       本次节点处理的业务私有数据结构
+
+      思考:
+         1. state类型  [4 || context 不可以改 schema 本次可改业务数据 ||  input output ]
+         2. 多AGENTS下的复用  面向对象编程  父类 + 子类 + 泛型
+
+   2.2 langgraph的节点定义
+      节点类型: 1. 普通函数 2. 类 -> 对象 -> __call__   对象() -> 对象.__call__()
+
+      类对比函数的优势:
+        1. 批量创建节点的时候, 函数可能出现闭包延迟的问题!  值 -> 最后一个值! 类可以避免
+        2. 类 可以包含 __call__同时 可以包含 __init__ 属性 或者其他方法, 可以创建对象的时候初始化传入 context属性
+        3. 站在代码结构维度上来说, 一个节点 业务 + 数据 处理的集合 -> 复合对象的逻辑和理解
+
+      位置: 文件路径：`engines/common/research_graph_runtime.py`
+      节点的公共类:  1. 子节点类 需要 context __init__  2. 抽象__call__
+
+                    input_state = 2
+
+  2.3 维度章节信息定义
+      位置: `engines/contracts/section_definitions.py`
+      作用: 声明固定维度的语义和关键字  证据 -> 1. 模型 2. 关键字 + 语义 ->  维度 -> 分别 -> 章节总结 -> 更精准
+      理解: 章节信息只适合当前项目! 电商的风控! -> 章节信息的关键字和描述
+
+三. insight查询业务实现
+
+    node1 -> service -> mysql | milvus
+
+    高考真的可以改变人生么?  -> graph -> 7 个节点  -> 1 节点 (mysql / milvus)
+                ->  数据查询服务service data_call(query) query -> jieba -> 4   -> repository ->  mysql查询 4+1 |  milvus的查询 query [持久层]
+
+    前置技术:
+      1. jieba关键词
+         uv add jieba
+
+          tags : list[x] + 1 原文  = jieba.analyse.extract_tags(提取的原文, topK=2 )
+
+     2. 关键工具函数：`map_document_to_evidence`
+
+         EvidenceDocument + Meta -> EvidenceRecord
+
+     3. milvus的证据的时间筛选
+         ann_search_Reqeust(expr="publish_at. > 时间戳 ")
+
+     4. min-max归一化算法
+         公式与计算示例（简化 Min-Max，本组最小值视为 0 基线）
+         归一化: milvus检索的分数  0 - 1  mysql检索的分数 1.0
+
+
+   insight检索服务类:
+     完整文件：`engines/insight_agent/services/retrieval_service.py`
+                                                    _retrieve_db_evidence       ->  query -> jieba -> 切割 -> gather批量触发
+     retrieval_service -> retrieve_evidence ->
+                                                    _retrieve_vector_evidence   -> query -> 向量化 -> 语义匹配
+
+     技术点: 1. 批量的协程执行 asyncio.gather  2. milvus是同步客户端 需要 asyncio.to_thread线程级别执行!  3. jieba使用
+
+     不熟悉以上技术点, 建议导入骨架自己实现一遍!
+
+
+四. insight节点和graph图编排
+
+    节点1: evidence_retrieval_node 进行mysql + milvus原始证据的检索
+       位置: engines/insight_agent/nodes/evidence_retrieval_node.py
+
+    节点2: evidence_reranking_node  证据内容合并
+       文件路径：`engines/insight_agent/nodes/evidence_reranking_node.py`
+
+    节点3: section_evidence_routing_node 证据分配到对应的维度章节 [关键字 + 向量计算]
+       文件路径：`engines/insight_agent/nodes/section_evidence_routing_node.py`
+
+    节点4: section_preparation_node 证据的装配环境  { 章节的key : [doc_id]} -> [[1,2,3,4],[],[],[],[]]
+       文件路径：`engines/insight_agent/nodes/section_preparation_node.py`
+
+    节点5: section_summary 公共节点 (insight/media)  单章节的内容总结! section -> body
+
+       公共基类文件：`engines/common/section_summary.py`   [公共单章节总结的业务]
+
+       私域子类文件：`engines/insight_agent/nodes/section_summary_node.py`   [insight私有的系统提示词]
+       ### 公寓子类文件：`engines/media_agent/nodes/section_summary_node.py`   [media私有的系统提示词]
+
+       提示词 -> 资料 -> 02 -> prompts -> engines / prompts即可!!
+
+   节点6: agent_report_generation_node  汇总五个单章节的节点报告 -> 综合报告
+       文件路径：`engines/common/agent_report_generation_node.py`
+
+   节点7: report_persistence_node  进行最终报告产物的落盘
+       文件路径：`engines/common/report_persistence_node.py`
+
+   定义对应的insight的图结构:
+       文件路径：`engines/insight_agent/graph.py`
+             条件边 -> 循环边 -> 修改 : SECTION_SUMMARY_LOOP_MAPPING = {
+                                    "next_section": "我们自己的节点名称",
+                                    "all_done": "我们自己的节点名称",
+                                }
+   insight_agent/agent.py -> 调用和执行图
+        文件路径：`engines/insight_agent/agent.py`
+
+五. insight_agent7个核心节点解读
+

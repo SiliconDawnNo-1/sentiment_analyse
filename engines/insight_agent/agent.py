@@ -1,24 +1,32 @@
-from typing import Optional
-
-from fastapi import logger
-
 from engines.common.llm import LLMClient
-from engines.common.logger import route_logs_by_role
-from engines.common.reports import get_output_dir , save_report
-from loguru import logger
+from engines.common.research_graph_runtime import (
+    ProgressCallback,
+    ResearchRunContext,
+    handle_research_graph,
+)
+from engines.contracts.agent_rules import ROLE_KEY
+from engines.insight_agent.graph import build_graph
 
-async def invoke_insight_agent(
-        task_id: str,
-        query: str,
-        role: str,
-        llm_client: LLMClient,
-        output_dir: str,
-        progress_callback: Optional = None
+async def insight_agent_handler(
+    task_id: str,
+    query: str,
+    role: ROLE_KEY,
+    llm_client: LLMClient,
+    output_dir: str,
+    progress_callback: ProgressCallback | None = None,
 ) -> None:
+    context = ResearchRunContext(
+        task_id=task_id,
+        role=role,
+        llm_client=llm_client,
+        output_dir=output_dir,
+        progress_callback=progress_callback,
+    )
 
-    logger.info(f"insight_agent开始工作了....")
+    compiled_graph = build_graph(context)
 
-    save_report(output_dir = output_dir,
-                filename="report.md",
-                content="##xxx "
-                )
+    await handle_research_graph(
+        context=context,
+        graph=compiled_graph,
+        query=query,
+    )

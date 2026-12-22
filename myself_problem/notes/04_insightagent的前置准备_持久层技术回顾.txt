@@ -1,0 +1,304 @@
+
+一. 问题调试
+
+   测试接口1 关键字搜索 : {"detail":"no running event loop"} -> fastapi全局异常处理器 -> 捕捉 -> 美化成了 -> json -> 后台真的错了!
+
+        no running event loop  ->  event loop  <-  task task task task   <-  协程 并不是真正意义上的系统级别的调度器,人为创建的并发!
+
+        正常的使用流程:  线程 -> 1. asyncio.run()  创建event_loop  创建task ->  event loop
+                              2. asyncio.create_task / gather  ... 立即 ||  await 协程函数()  .....
+
+                       前端 -> 关键字 -> fastapi - >  router -> service -> orchestrator -> 两个协程 asyncio.create_task
+
+                       解释: fastapi自定帮我们创建事件循环对象!!! (前提: 你需要用协程 -> router )
+                       原因: 接口层的方法 没有添加 async -> fastapi认为我们使用线程级别的并发 -> 没有创建event loop ->  线程的内部 使用协程 -> no running event loop
+
+       fastapi / uvicorn并发模型: 多线程 + 多协程的模型
+         多线程 :
+             没有添加async -> 每次启动一个线程 -> 函数
+             没有添加async -> 每次启动一个线程 -> 函数
+                                                    ->  业务线中存在 线程级别的阻塞  thread.sleep(5)  / 各个中间件(mysql/es/ [ milvus ] )的同步客户端 (异步客户端)
+             没有添加async -> 每次启动一个线程 -> 函数
+             没有添加async -> 每次启动一个线程 -> 函数
+
+         多协程 :
+             fastapi -> 1个线程 -> event loop -> 跑所有的协程
+                 添加async -> 每次启动一个协程 -> 函数   thread.sleep(5)
+                 添加async -> 每次启动一个协程 -> 函数   thread.sleep(5)
+                 添加async -> 每次启动一个协程 -> 函数   thread.sleep(5)
+                 添加async -> 每次启动一个协程 -> 函数   thread.sleep(5)
+
+   解决: 1. 第一个接口添加 async  2. 第二个接口添加 results  3. 查询业务添加task_id存在task判断!
+
+二. 私域搜索范围和热度规则
+
+   2.1 insight_agent 整体数据检索流程
+
+           第一层:  数据同步    mysql 4张表 -> reader同步器 ->  实体类 -> milvus  [04]
+           第二层:  数据检索
+                                                insight_agent
+                                                  |        |
+                                              mysql       milvus              [04]
+                                                       |
+                                                    融合和排名
+                                                       |
+                                                     证据划分
+                                                       |
+                                                    五维度报告
+   2.2 分析sql执行结构和热度权重设计方案
+
+       1. 数据来源和查询思路
+
+            | 数据表名                           | 业务含义     |
+            | :--------------------------------- | :----------- |
+            | `douyin_aweme`  (title)            | 抖音主帖子   |
+            | `douyin_aweme_comment `  (content) | 抖音帖子评论 |
+            | `weibo_note` (content)             | 微博笔记主帖 |
+            | `weibo_note_comment` (content)     | 微博笔记评论 |
+                            |
+                         union all 合并
+                            |
+                 1. 每个表利用like查询 , 保证返回结果集的列数和类型对应
+                 2. 靠热度分排序 hotness_score  desc , 如果热度分相同,使用发布时间的倒序
+                 3. 不能要所有的证据, 根据需求进行 limit x ; top x
+
+       2. 热度分定义 hotness_score
+            我们自己定义!!!! 加权!  * x
+
+            | 用户行为      | 权重 | 业务解释                       |
+            | :------------ | :--- | :----------------------------- |
+            | 分享 shares   | ×5   | 主动向外扩散内容，传播能力最强 |
+            | 评论 comments | ×4   | 公开表达观点，代表讨论强度     |
+            | 回复 replies  | ×3   | 评论区二次对话，代表讨论深度   |
+            | 收藏 collects | ×2   | 用户认为内容具备留存参考价值     |
+            | 点赞 likes    | ×1   | 最轻量级认可，基础信号         |
+
+       3. 常见问题
+
+            | SQL 输出别名        | 字段类型   | 来源说明                                                     | 映射到 EvidenceDocument 字段                  |
+            | :------------------ | :--------- | :----------------------------------------------------------- | :-------------------------------------------- |
+                  常量字段
+            | `platform`          | 字符串常量 | SQL 硬编码常量：`'douyin'` / `'weibo'`                       | `platform`                                    |
+            | `source_table`      | 字符串常量 | SQL 硬编码表名字符串，如`'douyin_aweme'`                     | `source_table`                                |
+
+                  表中存在的字段! 值
+            | `mysql_primary_key` | int        | 各表原生主键`id`                                             | `mysql_primary_key`                           |
+            | `title_or_content`  | varchar    | **在线关键词检索 SQL**使用：主帖取 title，评论取 content；离线全量 SQL 别名改为`content` | `content`                                     |
+            | `published_at`      | int        | 原始库`create_time`时间戳                                    | `published_at`（datetime.fromtimestamp 转换） |
+            | `eng_likes`         | float      | 各表点赞原始字段                                             | `engagement["likes"]`                         |
+            | `eng_comments`      | float      | 评论数量；评论表无此字段，填充常量`0`                        | `engagement["comments"]`                      |
+            | `eng_shares`        | float      | 分享数量；评论表无此字段，填充常量`0`                        | `engagement["shares"]`                        |
+            | `eng_collects`      | float      | 收藏数量；评论表无此字段，填充常量`0`                        | `engagement["collects"]`                      |
+            | `eng_replies`       | float      | 回复子评论数量；主帖表无此字段，填充常量`0`                  | `engagement["replies"]`                       |
+            | `hotness_score`     | float      | **SQL 内计算派生字段**，根据互动字段套用权重公式计算         | `hotness_score`                               |
+
+            select id -> id对应的值 , "1" 常量1  , 1+1  2
+            select 'douyin' as platform , "douyin_aweme" as source_table ,  title as title_or_content , id as mysql_primary_key   from 抖音 where title like ''
+
+            为啥要添加平台: 'douyin' as platform  平台加权处理!
+            为啥要添加表名: "douyin_aweme" as source_table  主体和评论  所有表 -> 混到一起 -> 每行 -> 唯一标识   平台名_表名_id 作为唯一标识
+
+                 mysql  ->  行   1
+                                        融合 -> 分 -> 高
+                 milvus ->  行   1
+
+三. 数据结构实体类设计
+
+    3.1 数据库查询结果(mysql / milvus EvidenceDocument ) +  Meta 渠道 mysql / milvus 分数 score +  业务实体 ( EvidenceRecord)
+         位置: engines/contracts/evidence.py
+
+    3.2 mysql和milvus的一次查询完整结果
+         位置: insight_agent/tools/search_results.py
+
+         SearchResult
+             channel                        ->  mysql -> 多条数据 ->  1个对象  ->  list[EvidenceDocument]  为啥? 给一个默认 1 分!
+             list[EvidenceDocument]
+
+         SearchHit
+             channel
+             score                          -> milvus -> 多条数据 -> 多个对象 -> SearchHit (d / c / score ) -> list[SearchHit]  为啥? 每条分不一样
+             EvidenceDocument
+
+四. 持久层基础工具定义
+
+    1. mysql的链接工具
+       位置: `insight_agent/tools/db_connection.py`
+       技术点:  1. 推荐使用异步mysql 避免线程阻塞!  2. 理解链接和session使用区别 3. 推荐session 即可!
+
+    2. 结果映射工具
+       位置: engines/insight_agent/tools/row_mapper.py
+       dict -> evidenceDocument
+
+    3. 定义sql语句工具
+       位置: `insight_agent/tools/sql.py`
+
+       db_sql_statement()  :  关键字搜索 +  排序 + limit  -> mysql路的数据检索词
+       vector_sql_statement() :  -> mysql -> milvus 查询的全部数据
+
+       text("""
+            db_sql_statement -> 值的位置 动态值    where title like :key   -> sql -> 占位符
+       """
+
+       占位符: 防止sql注入攻击!   1. 值的位置使用 ? 替代  password = ?  2. sql结构先告诉执行对象  3. 执行的过程中在动态赋值   {key: 真实的值}
+       sql注入攻击问题:  sql值的位置充当sql结构部分!    where username = 'xxxxxx' and password = '  [ ' or '2' = '2  ]  '
+
+    4. BGE‑M3嵌入式模型加载
+       位置: insight_agent/tools/vector/embedder.py
+
+       选择嵌入式模型的原因? bge-m3  1. 对语言环境的支持 (中文)  2. 生成数据的维度 1024 (高)  3. 上下文窗口大小  8192  4. 产生的向量类型 稀疏 稠密
+
+       def encode(
+            self, texts: Iterable[str]   # [1,2,3,4,5]
+                        ) -> list[tuple[list[float], dict[int, float]]]:   #[([float 1024] , {index:float} 25万),(),(),(),()]
+
+    5. Milvus 集合 Schema 构建器
+       位置:  `insight_agent/tools/vector/builder.py`
+
+       milvus -> 向量 -> ann 近邻相似度检索 -> 语义检索 ->  单向量 | 混合向量 -> milvus  ->  es [关键字 | 语义]
+
+       milvus:
+         1. 预先创建好对应的collection  [库 / 集合 collection  / 行 / 列 / 索引]
+         2. 对数据的crud [增删查改]
+
+       collection集合创建步骤:
+         1. 判断集合是否在存在
+            client.has_collection(collection_name = "集合名")
+         2. 先创建集合对应的字段约束 schema
+            schema = MilvusClient.create_schema(
+                auto_id=False,  # 自定义的主键规则,不需要自增长
+                enable_dynamic_field=False,  # 动态列! 插入没有提前声明schema
+            )
+
+            https://milvus.io/docs/zh/string.md
+            schema.add_field(field_name="字段名", datatype=字段类型, is_primary=True)
+            schema.add_field(field_name="my_id", datatype=DataType.varchar, length = 100 )
+            schema.add_field(field_name="my_id", datatype=DataType.FLOAT_VECTOR, dim = 1024)
+
+         3. 创建结合对应的索引 [可选]
+            # 3.3. Prepare index parameters
+            index_params = client.prepare_index_params()
+
+            # 3.4. Add indexes
+            index_params.add_index(
+                field_name="字段名",
+                index_type="索引类型"
+            )
+
+            index_params.add_index(
+                field_name="字段名",
+                index_type="索引类型",
+                metric_type="向量索引需要添加相似度比较方式"
+            )
+
+            index_type: 索引类型怎么选?  1. 标量值 AUTOINDEX
+                                       2. 向量值自己写索引类型
+                                          稠密向量 :  FLAT (最慢 / 最准)     /  HNSW   /  IVF (最快 , 最不准)
+                                          稀疏向量 :  SPARSE_INVERTED_INDEX
+
+                                          {1:float}   ===   {1:float , 3:float} A  {2:float , 3 : float} B
+
+                                          1 -> A
+                                          2 -> B            <--  {3:float}
+                                          3 -> A B
+
+            metric_type: 相似度计算方式  1. 稠密向量  COSINE  IP  L2
+                                       2. 稀疏向量  IP (嵌入式模型的产物 / 大模型的产物 -> 向量 ->  关键字 吃饭  -> 向量 -> 吃饭 塞饭 干饭 搞饭  相似度的都会计算 ) BM25 ( [关键字 吃饭]匹配和权重  词频 (出现的次数) + 逆词频 (特定文档出现的越少越好) + 长度归一化(越长越低) )
+
+         4. 创建指定集合(集合名字/schema/index)
+         5. 加载集合数据[存算分离]
+
+五. 业务仓储层代码实现和数据同步
+
+   1. MySQL 在线检索仓储
+      位置: `insight_agent/repositories/db_repository.py`
+      作用: 提供一个检索的函数(关键字 , limit : int )  -> SearchResult  list[EvidenceDocument]
+   2. 离线读取全部数据给milvus同步
+      位置: `insight_agent/repositories/sync/reader.py`
+
+   3. Milvus 向量仓储处理
+      位置:  `insight_agent/repositories/vector_repository.py`
+
+      插入数据:
+          res = client.insert(
+                    collection_name="集合名字",
+                    data=data  ->  { key -> field , value : 值}  ||  [{},{}]
+                )
+      删除数据:
+
+         res = client.delete(
+                collection_name="quick_setup",
+                filter="color in ['red_7025', 'purple_4976']"
+            )
+      upsert数据:  如果主键不存在就插入,如果存在就更新
+         res = client.upsert(
+                    collection_name='my_collection',
+                    data=data
+                )
+      查询数据:
+
+         普通检索
+
+            res = client.search(
+                collection_name="my_collection",  -> 集合的名字
+                data=[query_vector],  -> 相似度比较的向量值
+                limit=5,  -> 最中返回的条数
+                filter='color like "red%" and likes > 50',  -> 其他的非相似的过滤条件!
+                output_fields=["color", "likes"]  -> 输出的字段
+            )
+
+            流程:  [10] -> filter条件过程 -> [8] -> data 相似度比较 -> [8] -> [分高在前面] -> limit -> [5 -> 分最高的5条]
+
+            res = [ [ { id:主键,distance: 分 , entity : { color : "" , likes : "" } } ,   { id:主键,distance: 分 , entity : { color : "" , likes : "" } } ] ]
+
+         批量检索
+
+             data=[query_vector,query_vector,query_vector]
+
+             res = [ [{},{},{},{},{}] , [] , []  ]
+
+         混合检索
+
+             步骤1: 创建对应的AnnSearchRequest对象  一路一个对象
+                   anns = AnnSearchRequest(data=[向量],ann_field="字段名",limit=当前路查询的数量,expr="过滤条件")
+             步骤2: 创建对应Reranker排序器
+                   WeightReranker(0.5,0.5)
+                   RRFRanker(k=60)
+             步骤3: 触发混合检索并且对结果进行截断
+                   resp = client = hybrid_search(
+                        collection_name="my_collection",
+                        reqs=[ann1,2,3,4],
+                        ranker=ranker,
+                        limit=2,
+                        output_fields=[1,2,3]
+
+                   [ [ {} {} {} ] -> 混合检索的外部列表内只有一个子列表 ]    [0]
+
+   4. 导入mysql的数据
+      位置: `insight_agent/repositories/sync/synchronizer.py`
+
+      mysql -> reader -> milvus -> upsert
+
+       # 线程创建方式:
+          # 1. threading.to_thread(函数,参数) -> 每次都创建一个新的线程 -> 函数
+          # 2. asyncio.to_thread(函数,参数) -> 线程池 (ThreadPoolExecutor) ->  复用线程形式 -> 线程 -> 函数
+
+       await asyncio.to_thread(
+            self._vector_repo.ensure_collection,  # 传入函数对象，不要()
+            drop_existing=drop_existing            # 函数需要的关键字参数写在这里
+       )
+
+
+今日总结:
+
+   1. fastapi多线程模型 [线程] [协程] [协程同步代码处理问题]
+   2. 查询数据源介绍(四张表,hotness分数规则,字段,数据冲突)
+   3. 定义存储数据结果实体类 ( EvidenceDocument / Meta / Record | SearchResult SearchHit )
+   4. 持久层的基础工具 (db连接 / 映射工具 / sql语句 / bge-m3 / milvus集合创建准备 )
+   5. 持久层具体的实现 (mysql检索(关键字) mysql检索(全部)  milvus(crud)  milvus(同步代码))
+
+   最重要的事: 代码颗粒度对齐
+   需要扩展事: 并发 / milvus使用 / mysql使用
+
+
+
+

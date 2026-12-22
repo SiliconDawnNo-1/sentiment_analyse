@@ -301,20 +301,144 @@
 
 二. 多agent运行骨架和搭建
    2.1 多agent调用架构图解
-   2.2 任务管理器 [task_manager]
-   2.3 统一agent入口添加  [agent -> 异步函数 -> 执行 agent ]
-   2.4 多agent调用编排器 [ agent_orchestrator]
+                                                                                       insight_agent [异步 协程]
+                                                                                    /
+     前端 -> 提示词 -> [ router接口 -> service ->  agent_orchestrator [多AGENTS并发调用]
+                                                                                    \
+                                                                                       media_agent    [异步 协程]
+                      <---        <-
+
+
+     重点1: 设计多AGENTS的并发执行
+     重点2: 协程的使用
+
+   2.2 任务管理器 (ResearchTaskManager)
+
+       核心1: 创建任务对象,并且进行记录  ->  service使用
+
+            query -> task对象 (task_id , query ) -> task_id -> 前端
+
+            def create_research_task(self, query: str) -> ResearchTask:
+                """创建并登记新的研究任务"""
+                research_task = ResearchTask(query=query, task_id=str(uuid.uuid4().hex))
+                self.research_tasks[research_task.task_id] = research_task
+                return research_task
+
+            # 获取
+            def get_research_task(self, task_id: str) -> ResearchTask:
+                """按任务标识获取研究任务"""
+                return self.research_tasks[task_id]
+
+       核心2: 开启异步协程运行          -> agent_orchestrator使用
+
+             submit_task(协程对象)
+                启动协程对象 task =  create_task(协程)
+                task -> set队列
+                task.add_done_callback(set队列.discard)
+
+             cancel_all_tasks()
+                task运行的tasks
+                标记 📌  task.cancel()
+                每个结果和错误信息 = await asyncio.gather(*tasks,return_exceptions=True)
+
+       线路1: 触发业务的调用流程  实现关键字 -> task记录 -> task_id返回:
+
+          前端 -> 关键字 ->  research_router (query:str) -> research_service(query:str)
+                        -> task_manager.create_research_task(query) -> task对象 -> research_service -> research_router -> task_id -> 前端
+
+       线路2: 多AGENTS的并发执行编排
+                                                               /  create_task  ->    协程 - async insight_agent()  [很久很久]
+          research_service(query:str) -> agent_orchestrator ->
+                                                               \  create_task  ->    协程 - async media_agent()    [很久很久]
+
+       await 协程 -> 1. 等待执行完毕    2. 我们的方法本身async  行不通!  原因: service 普通方法  service不等agent执行结果!
+
+         没有async  research_service   ->  没有 agent_orchestrator ->  asyncio.create_task() ->    sync insight_agent()    / async media_agent()
+
+       await               -> 协程跑起来! 当前代码阻塞等待  当前代码本身就是async
+       asyncio.run         -> 启动even_loop  ->  协程跑起来!  不需要当前方法有async描述 | 项目运行一次 -> fastapi uvicorn -> 自动run ...
+       asyncio.create_task -> 协程跑起来! 不会阻塞当前代码  不要求方法async 不会创建事件循环 触发的task并不会立即执行! 其他的await 或者其他的执行完毕!
+
+   2.3 统一agent入口添加
+
+       目标: 导入 agent -> async insight_agent() -> langgraph
+            导入 agent -> async media_agent()   -> langgraph
+
+       位置: insight agent：`engines/insight_agent/agent.py`
+       位置: media agent：`engines/media_agent/agent.py`
+
+   2.4 多agent调用编排器
+       前置: engines/common/reports.py [导入]
+
+       位置:  engines/orchestration/agent_orchestrator.py`
+
+       ResearchAgentOrchestrator
+
+        __init__ -> dict{role : agent函数 } 意义更多的agent,存储一次! 循环调用!
+
+        dispatch -> task_manager -> 循环 -> asyncio.create_task( _execute_research_task )
+
+        async _execute_research_task -> 包装层  dispatch 3   -> 3 日志环境 try 异常处理 -> _execute_research_task ->  await  agent 5
+
    2.5 media/insight_agent 添加测试代码
 
 三. research启动服务web模块实现和整体测试
+
+
+   线路1: 触发业务的调用流程  实现关键字 -> task记录 -> task_id返回:
+
+          前端 -> 关键字 ->  research_router (query:str) -> research_service(query:str)
+                        -> task_manager.create_research_task(query) -> task对象 -> research_service -> research_router -> task_id -> 前端
+
+          research_service -> 1. 创建task对象 2. 调用dispatch
+
    3.1 接口分析
+       接口1: 关键字搜索舆情检索
+          url : /api/research
+          method: post
+          参数: {query:"关键字"}
+          响应: {task_id:"xx"}
+       接口2: 根据task_id查询报告结果
+          url: /api/research/results?task_id=xxx
+          method: get
+          参数: ? task_id = x
+          响应: { task_id : xx ,results : { "media" : "" , "insight" : "结果"} }
    3.2 定义对应schema
+       位置: app/schemas/research_schema
    3.3 定义service函数
+       位置: app/services/research_service
+       ResearchService
+          research
+          get_research_results
+          __init__
    3.4 定义Depends部分
+       位置: app/dependencies.py
+
+        _research_service = ResearchService()
+
+        def _get_research_service():
+            return _research_service
+
+        ResearchServiceDep = Annotated[ResearchService, Depends(_get_research_service)]
+
    3.5 定义router路由
+       位置: app/routers/rest/research_router
+
    3.6 将路由挂载到app
+       位置: app/app.py
+
    3.7 启动测试
+       两个agent函数! 每个出发 写入文件! report.md
 
+       save_report(output_dir=output_dir,
+                filename="report.md",
+                content="## 大家周末玩的愉快! 周一有晨考啊! "
+                )
 
+今日目标:
+
+   1. 前置准备工作  日志 / 模型 / 重试器   上下文函数 /  结构化数据返回(method json_schema function_calling json_mode) /  装饰器  / 泛型
+   2. agents编排路线 (service -> agent调用   接口 -> service )  异步编程
+   3. research web实现即可
 
 
