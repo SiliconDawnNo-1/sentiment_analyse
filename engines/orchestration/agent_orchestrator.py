@@ -6,7 +6,7 @@ from engines.common.llm import LLMClient
 from engines.common.research_tasks import research_task_manager
 from engines.common.reports import get_output_dir
 from engines.contracts.agent_rules import ROLE_KEY
-from engines.insight_agent.agent import invoke_insight_agent
+from engines.insight_agent.agent import insight_agent_handler
 from engines.media_agent.agent import invoke_media_agent
 from engines.common.logger import route_logs_by_role
 from loguru import logger
@@ -27,7 +27,7 @@ class ResearchAgentOrchestrator:
 
     def __init__(self):
         self._agent_handlers : dict[ROLE_KEY,AgentHandler] = {
-            "insight" : invoke_insight_agent,
+            "insight" : insight_agent_handler,
             "media"  : invoke_media_agent
         }
 
