@@ -92,12 +92,15 @@
 | Settings 全局配置模型 / loguru 分角色日志 | ✅ 已落地 |
 | 本地 Milvus 独立 docker-compose 栈 + `.env.example` 模板 | ✅ 已落地 |
 | 公共底座：`LLMClient`（文本 / 结构化输出）、`@with_retry` 指数退避、`save_report` 落盘、任务管理器 | ✅ 已落地 |
-| 契约层：角色元数据 `ROLE_INFOS` / 证据契约 `EvidenceDocument` + 证据渲染 | ✅ 已落地 |
-| 研究任务链路：`POST/GET /api/research` → 后台异步调度双 Agent（Agent 入口为占位桩） | ✅ 骨架已落地 |
+| 契约层：角色元数据 `ROLE_INFOS` / 证据契约 `EvidenceDocument` / 五维章节契约 `SECTION_DEFINITIONS` | ✅ 已落地 |
+| 图运行时底座：`ResearchGraphState` 泛型状态、`ResearchNode` / `ResearchRunContext`、章节游标条件路由 | ✅ 已落地 |
+| 研究任务链路：`POST/GET /api/research` → 后台异步调度双 Agent | ✅ 骨架已落地 |
 | insight 私域检索数据层：四表关键词召回、Milvus dense+sparse 混合检索、BGE-M3 编码、离线全量同步 | ✅ 数据层已落地 |
-| 事件总线 / 章节五维契约 / Prompt 模板 | 🚧 规划中 |
-| insight_agent LangGraph 节点（重排 / 路由 / 准备 / 逐章写作 / 汇总） | 🚧 规划中 |
-| media_agent 检索层与节点 / host_agent 裁判 / report_engine | 🚧 规划中 |
+| insight 检索服务：MySQL 多词召回 + Milvus 向量召回合并为 `EvidenceRecord` | ✅ 已落地 |
+| InsightAgent 七节点 LangGraph 图接线 + 章节摘要 Prompt（`engines/prompts/insight.py`） | ✅ 骨架已落地 |
+| insight 各节点业务实现（召回 / 重排 / 路由 / 准备 / 逐章摘要 / 汇总 / 落盘） | 🚧 占位中 |
+| 事件总线 / Host 配对与裁决 / media 检索层 | 🚧 规划中 |
+| media_agent 节点 / host_agent / report_engine | 🚧 规划中 |
 | SSE 进度推送 / 前端 / 爬虫数据接入 | 🚧 规划中 |
 
 ---
@@ -135,7 +138,7 @@ uv run python -m engines.insight_agent.repositories.sync.synchronizer
 | POST | `/api/research` | 提交研究主题 `{"query": "..."}`，创建任务并立即返回 `task_id`，后台异步调度 insight/media |
 | GET | `/api/research?task_id=...` | 读取该任务 `var/{task_id}/{insight,media}/report.md` 产物 |
 
-> 当前 insight / media Agent 入口为占位桩（写入固定占位 `report.md`），编排链路与检索数据层已就绪。
+> 当前 insight Agent 已接入七节点 LangGraph 图（节点业务实现为 `pass` 占位），media Agent 入口仍为占位桩（写入固定占位 `report.md`）；编排链路、图运行时与检索数据层已就绪。
 
 ### 规划接口
 
@@ -155,13 +158,17 @@ sentiment_analyse/
 │   ├── schemas/            # Pydantic 出入参契约
 │   └── services/           # 业务服务（config_service、research_service）
 ├── engines/                # 核心引擎层
-│   ├── contracts/          # Settings、角色元数据（agent_rules）、证据契约（evidence）
-│   ├── common/             # LLM 客户端、重试、日志、报告落盘、任务管理器
+│   ├── contracts/          # Settings、角色元数据、证据契约、五维章节契约、图状态泛型
+│   ├── common/             # LLM 客户端、重试、日志、报告落盘、任务管理器、图运行时与公共报告节点
+│   ├── prompts/            # Prompt 模板（insight 章节摘要）
 │   ├── orchestration/      # 异步调度与切面（agent_orchestrator）
 │   ├── insight_agent/      # 私域研究员
-│   │   ├── agent.py        # Agent 入口（占位桩）
+│   │   ├── agent.py        # Agent 入口：构建图并执行
+│   │   ├── graph.py        # 七节点 LangGraph 图接线（召回→重排→路由→准备→摘要循环→汇总→落盘）
+│   │   ├── state.py        # InsightState 状态定义
+│   │   ├── nodes/          # 各节点业务实现（当前为 pass 占位）
 │   │   ├── repositories/   # MySQL 关键词召回、Milvus 向量检索、离线同步（sync/）
-│   │   └── tools/          # 连接管理、SQL、行映射、证据容器、向量编码/集合构建
+│   │   └── tools/          # 连接管理、SQL、行映射、证据容器、向量编码、检索服务
 │   ├── media_agent/        # 公域研究员（占位桩，规划中）
 │   ├── host_agent/         # 主持人裁判（规划）
 │   └── report_engine/      # 报告引擎（规划）
