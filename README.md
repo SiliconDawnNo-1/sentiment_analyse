@@ -98,11 +98,14 @@
 | insight 私域检索数据层：四表关键词召回、Milvus dense+sparse 混合检索、BGE-M3 编码、离线全量同步 | ✅ 数据层已落地 |
 | insight 检索服务：MySQL 多词召回 + Milvus 向量召回合并为 `EvidenceRecord` | ✅ 已落地 |
 | InsightAgent 七节点 LangGraph 图接线 + 章节摘要 Prompt（`engines/prompts/insight.py`） | ✅ 骨架已落地 |
-| insight 七节点业务实现：召回 / 去重合并重排 / 语义或规则路由 / 章节准备 / 逐章摘要 / 报告汇总 / 落盘 | ✅ 业务逻辑已落地 |
-| 共享 Prompt（`prompts/shared.py`、`prompts/report.py`）、路由小模型 `embedder_small` | 🚧 依赖补齐中 |
-| 事件总线 / Host 配对与裁决 / media 检索层 | 🚧 规划中 |
-| media_agent 节点 / host_agent / report_engine | 🚧 规划中 |
-| SSE 进度推送 / 前端 / 爬虫数据接入 | 🚧 规划中 |
+| insight 七节点业务实现：召回 / 去重合并重排 / 语义或规则路由 / 章节准备 / 逐章摘要 / 报告汇总 / 落盘 | ✅ 已落地 |
+| media 五节点业务实现：LLM 检索规划 → 三策略搜索 → 章内并发合并去重 → 逐章摘要 → 报告汇总落盘（`MediaRetrievalService` 转换） | ✅ 已落地 |
+| Prompt 模板：`prompts/insight.py`、`media.py`、`shared.py`、`host.py`、`report.py`；路由小模型 `embedder_small` | ✅ 已落地 |
+| 事件总线：`EventType` 五类事件、同步 Pub/Sub、回调异常隔离 | ✅ 已落地 |
+| HostAgent 裁判：`SECTION_READY` 监听 → `SectionPairStore` 同维配对 → 四节点裁决 → `judgements.json` 落盘 → 讨论消息流 | ✅ 已落地 |
+| 生命周期管理：FastAPI lifespan 启停 Host 订阅/监听器/讨论 buffer；`GET /api/host/discussion` 讨论区接口 | ✅ 已落地 |
+| report_engine 综合报告生成与 HTML 渲染（`report_router`、`/api/report/*`） | 🚧 规划中 |
+| SSE 进度推送（`/api/events/stream`）/ 前端 / 爬虫数据接入 | 🚧 规划中 |
 
 ---
 
@@ -138,12 +141,13 @@ uv run python -m engines.insight_agent.repositories.sync.synchronizer
 | POST | `/api/config` | 白名单内 key 写入 `.env` 并重载内存配置；非法 key 直接拒绝 |
 | POST | `/api/research` | 提交研究主题 `{"query": "..."}`，创建任务并立即返回 `task_id`，后台异步调度 insight/media |
 | GET | `/api/research?task_id=...` | 读取该任务 `var/{task_id}/{insight,media}/report.md` 产物 |
+| GET | `/api/host/discussion?task_id=...` | 读取该任务讨论区发言记录（来自内存 `DiscussionBuffer`，进程重启丢失） |
 
-> 当前 insight 七节点业务实现已落地（语义路由 + 规则兜底），部分共享依赖模块仍在补齐中；media Agent 入口仍为占位桩（写入固定占位 `report.md`）。
+> insight / media 双研究员与 Host 裁判链路均已落地；报告引擎（综合报告生成 / HTML 渲染）与 SSE 进度推送仍在规划中。
 
 ### 规划接口
 
-`GET /api/events/stream` (SSE) · `GET /api/host/discussion` · `GET /api/report/status` · `POST /api/report/generate` · `GET /api/report/result/{generation_id}` · `GET /api/report/download/{generation_id}/{file_type}`
+`GET /api/events/stream` (SSE) · `GET /api/report/status` · `POST /api/report/generate` · `GET /api/report/result/{generation_id}` · `GET /api/report/download/{generation_id}/{file_type}`
 
 ---
 
@@ -152,26 +156,35 @@ uv run python -m engines.insight_agent.repositories.sync.synchronizer
 ```
 sentiment_analyse/
 ├── app/                    # Web 接入层
-│   ├── app.py              # FastAPI 装配入口
+│   ├── app.py              # FastAPI 装配入口 + lifespan
 │   ├── dependencies.py     # 依赖注入单例
 │   ├── exceptions/         # 全局异常处理器
-│   ├── routers/rest/       # REST 路由（config_router、research_router）
+│   ├── routers/rest/       # REST 路由（config_router、research_router、host_router）
 │   ├── schemas/            # Pydantic 出入参契约
-│   └── services/           # 业务服务（config_service、research_service）
+│   └── services/           # 业务服务（config_service、research_service、lifecycle/）
 ├── engines/                # 核心引擎层
-│   ├── contracts/          # Settings、角色元数据、证据契约、五维章节契约、图状态泛型
-│   ├── common/             # LLM 客户端、重试、日志、报告落盘、任务管理器、图运行时与公共报告节点
-│   ├── prompts/            # Prompt 模板（insight 章节摘要）
+│   ├── contracts/          # Settings、角色元数据、证据契约、五维章节契约、图状态、裁决模型 judgement
+│   ├── common/             # LLM 客户端、重试、日志、事件总线 events、落盘、任务管理器、图运行时与公共报告节点
+│   ├── prompts/            # Prompt 模板（insight / media / shared / host / report）
 │   ├── orchestration/      # 异步调度与切面（agent_orchestrator）
 │   ├── insight_agent/      # 私域研究员
 │   │   ├── agent.py        # Agent 入口：构建图并执行
-│   │   ├── graph.py        # 七节点 LangGraph 图接线（召回→重排→路由→准备→摘要循环→汇总→落盘）
+│   │   ├── graph.py        # 七节点 LangGraph 图（召回→重排→路由→准备→摘要循环→汇总→落盘）
 │   │   ├── state.py        # InsightState 状态定义
-│   │   ├── nodes/          # 各节点业务实现（当前为 pass 占位）
+│   │   ├── nodes/          # 七节点业务实现
 │   │   ├── repositories/   # MySQL 关键词召回、Milvus 向量检索、离线同步（sync/）
-│   │   └── tools/          # 连接管理、SQL、行映射、证据容器、向量编码、检索服务
-│   ├── media_agent/        # 公域研究员（占位桩，规划中）
-│   ├── host_agent/         # 主持人裁判（规划）
+│   │   └── tools/          # 连接管理、SQL、行映射、证据容器、向量编码（BGE-M3 / embedder_small）、检索服务
+│   ├── media_agent/        # 公域研究员
+│   │   ├── graph.py / state.py / agent.py
+│   │   ├── nodes/          # SearchPlanningNode → SearchNode → SectionSummaryNode
+│   │   ├── search_plan_schema.py
+│   │   └── web_search/     # base / factory / Anspire client / retrieval_service / search_results
+│   ├── host_agent/         # 主持人裁判
+│   │   ├── section_ready_listener.py   # SECTION_READY 监听与队列消费
+│   │   ├── section_pair_store.py       # 同维公私域配对
+│   │   ├── section_judge.py / nodes.py / graph.py / state.py / models.py
+│   │   ├── discussion_events.py        # 讨论事件构造
+│   │   └── discuss_buffer.py / host_service.py
 │   └── report_engine/      # 报告引擎（规划）
 ├── front/                  # 前端（Vue 3 + Vite，规划）
 ├── docs/                   # 接口文档 / Spec / 架构决策记录
@@ -206,6 +219,7 @@ sentiment_analyse/
 - **混合检索**：MySQL 四表 `UNION ALL` 关键词召回 × Milvus BGE-M3 dense + sparse 召回，RRF 融合；按 `doc_id` 去重合并后重排 `0.6×(0.5·db + 0.5·vector) + 0.4×归一化热度`
 - **证据路由**：`INSIGHT_SEMANTIC_ROUTING_ENABLED` 开启时按小节语义相似度 argmax 路由，否则按关键词规则兜底；每章按重排分排序截取前 20 条证据
 - **证据契约**：`EvidenceDocument`（不变本体）与 `RetrievalMeta`（可变召回元信息）分离，`doc_id = platform:table:pk`
-- **Host 防幻觉三件套**：`section_key` 强制覆盖、`mark_judged` 仅在裁决成功落库后更新、状态快照裁剪
-- **通知-拉取前端模式**：SSE 只推轻量进度事件，正文走 REST 从磁盘拉取；讨论区走独立轮询
+- **Host 判定机制**：维度级配对（同 `(task, section_key)` 公域+私域齐备即触发，不等五维跑完）；结构化 `SectionJudgement`（aligned_points / conflicts / evidence_review / host_judgement）；`section_key` 强制覆盖、`mark_judged` 只在合法裁决后更新；全部裁决落盘 `judgements.json`
+- **公域检索**：LLM 规划三策略 `SearchTool`（comprehensive / source / realtime），Anspire 适配；章内多 query 并发 + `zip_longest` 平衡合并 + `doc_id` 去重；网页正文哈希生成稳定 `mysql_primary_key`
+- **通知-拉取模式**：事件总线只传轻量事件并做异常隔离，正文走磁盘产物；讨论区由内存 buffer 支撑、重启丢失
 - **工程底座**：薄路由 + Service + `Annotated` 依赖注入、全局异常语义化映射、配置白名单与密钥脱敏、loguru 按角色分流日志
