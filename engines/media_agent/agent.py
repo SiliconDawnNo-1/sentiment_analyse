@@ -1,21 +1,37 @@
-from typing import Optional
-from engines.common.llm import LLMClient
-from engines.common.reports import get_output_dir, save_report
-from loguru import logger
-from engines.common.logger import route_logs_by_role
+import asyncio
 
-async def invoke_media_agent(
-        task_id: str,
+from engines.common.llm import LLMClient
+from engines.common.reports import get_output_dir
+from engines.common.research_graph_runtime import ResearchRunContext, ProgressCallback, handle_research_graph
+from engines.contracts.agent_roles import RoleKey
+from engines.media_agent.graph import build_graph
+
+async def media_agent_handler(
+        role: RoleKey,
         query: str,
-        role: str,
+        task_id: str,
         llm_client: LLMClient,
         output_dir: str,
-        progress_callback: Optional = None
-) -> None:
+        progress_callback: ProgressCallback | None = None
+):
+    context = ResearchRunContext(
+        task_id=task_id,
+        role=role,
+        llm_client=llm_client,
+        output_dir=output_dir,
+        progress_callback=progress_callback,
+    )
+    await handle_research_graph(context, build_graph(context), query)
 
-    logger.info(f"模拟media_agent 开始工作了!")
+async def main_test():
+    await media_agent_handler(
+        role="media",
+        query="高考舆情分析",
+        task_id="media‑demo‑001",
+        llm_client=LLMClient.from_role("media"),
+        output_dir=get_output_dir(task_id="media‑demo‑001", role="media"),
+        progress_callback=None
+    )
 
-    save_report(output_dir=output_dir,
-                filename="report.md",
-                content="## xxxx "
-                )
+if __name__ == '__main__':
+    asyncio.run(main_test())

@@ -20,6 +20,3 @@ volumes/
 # 系统文件
 .DS_Store
 
-# else
-.gitignore
-.docker-compose.yml
