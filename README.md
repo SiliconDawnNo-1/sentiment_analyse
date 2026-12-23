@@ -98,7 +98,8 @@
 | insight 私域检索数据层：四表关键词召回、Milvus dense+sparse 混合检索、BGE-M3 编码、离线全量同步 | ✅ 数据层已落地 |
 | insight 检索服务：MySQL 多词召回 + Milvus 向量召回合并为 `EvidenceRecord` | ✅ 已落地 |
 | InsightAgent 七节点 LangGraph 图接线 + 章节摘要 Prompt（`engines/prompts/insight.py`） | ✅ 骨架已落地 |
-| insight 各节点业务实现（召回 / 重排 / 路由 / 准备 / 逐章摘要 / 汇总 / 落盘） | 🚧 占位中 |
+| insight 七节点业务实现：召回 / 去重合并重排 / 语义或规则路由 / 章节准备 / 逐章摘要 / 报告汇总 / 落盘 | ✅ 业务逻辑已落地 |
+| 共享 Prompt（`prompts/shared.py`、`prompts/report.py`）、路由小模型 `embedder_small` | 🚧 依赖补齐中 |
 | 事件总线 / Host 配对与裁决 / media 检索层 | 🚧 规划中 |
 | media_agent 节点 / host_agent / report_engine | 🚧 规划中 |
 | SSE 进度推送 / 前端 / 爬虫数据接入 | 🚧 规划中 |
@@ -138,7 +139,7 @@ uv run python -m engines.insight_agent.repositories.sync.synchronizer
 | POST | `/api/research` | 提交研究主题 `{"query": "..."}`，创建任务并立即返回 `task_id`，后台异步调度 insight/media |
 | GET | `/api/research?task_id=...` | 读取该任务 `var/{task_id}/{insight,media}/report.md` 产物 |
 
-> 当前 insight Agent 已接入七节点 LangGraph 图（节点业务实现为 `pass` 占位），media Agent 入口仍为占位桩（写入固定占位 `report.md`）；编排链路、图运行时与检索数据层已就绪。
+> 当前 insight 七节点业务实现已落地（语义路由 + 规则兜底），部分共享依赖模块仍在补齐中；media Agent 入口仍为占位桩（写入固定占位 `report.md`）。
 
 ### 规划接口
 
@@ -202,7 +203,8 @@ sentiment_analyse/
 ## 技术亮点速览
 
 - **模型接入**：`LLMClient.from_role` 按角色读独立模型配置；结构化输出走 `function_calling`，Kimi/Moonshot 自动关闭 thinking；`@with_retry` 指数退避，4xx（除 429）不重试
-- **混合检索**：MySQL 四表 `UNION ALL` 关键词召回 × Milvus BGE-M3 dense + sparse 召回，RRF 融合后按 `0.6×(0.5·db + 0.5·vector) + 0.4×热度` 重排
+- **混合检索**：MySQL 四表 `UNION ALL` 关键词召回 × Milvus BGE-M3 dense + sparse 召回，RRF 融合；按 `doc_id` 去重合并后重排 `0.6×(0.5·db + 0.5·vector) + 0.4×归一化热度`
+- **证据路由**：`INSIGHT_SEMANTIC_ROUTING_ENABLED` 开启时按小节语义相似度 argmax 路由，否则按关键词规则兜底；每章按重排分排序截取前 20 条证据
 - **证据契约**：`EvidenceDocument`（不变本体）与 `RetrievalMeta`（可变召回元信息）分离，`doc_id = platform:table:pk`
 - **Host 防幻觉三件套**：`section_key` 强制覆盖、`mark_judged` 仅在裁决成功落库后更新、状态快照裁剪
 - **通知-拉取前端模式**：SSE 只推轻量进度事件，正文走 REST 从磁盘拉取；讨论区走独立轮询
