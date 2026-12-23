@@ -7,7 +7,7 @@ from engines.common.research_tasks import research_task_manager
 from engines.common.reports import get_output_dir
 from engines.contracts.agent_rules import ROLE_KEY
 from engines.insight_agent.agent import insight_agent_handler
-from engines.media_agent.agent import invoke_media_agent
+from engines.media_agent.agent import media_agent_handler
 from engines.common.logger import route_logs_by_role
 from loguru import logger
 
@@ -28,7 +28,7 @@ class ResearchAgentOrchestrator:
     def __init__(self):
         self._agent_handlers : dict[ROLE_KEY,AgentHandler] = {
             "insight" : insight_agent_handler,
-            "media"  : invoke_media_agent
+            "media"  : media_agent_handler
         }
 
     def dispatch_tasks(self, task_id: str, query: str) -> None:

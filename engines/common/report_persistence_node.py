@@ -4,7 +4,7 @@ from loguru import logger
 
 from engines.common.reports import save_report
 from engines.common.research_graph_runtime import ResearchNode
-from engines.contracts.agent_roles import ROLE_INFOS
+from engines.contracts.agent_rules import ROLE_INFOS
 from engines.contracts.research_graph_state import ResearchGraphState
 
 class ReportPersistenceNode(ResearchNode):

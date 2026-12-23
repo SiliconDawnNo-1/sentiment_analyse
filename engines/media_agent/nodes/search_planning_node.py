@@ -5,7 +5,7 @@ from langchain_core.prompts import PromptTemplate
 from loguru import logger
 
 from engines.common.research_graph_runtime import ResearchNode
-from engines.contracts.agent_roles import ROLE_INFOS
+from engines.contracts.agent_rules import ROLE_INFOS
 from engines.contracts.section_definitions import (
     SECTION_DEFINITIONS,
     get_section_definitions_for_role,

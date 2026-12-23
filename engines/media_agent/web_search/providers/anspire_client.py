@@ -1,7 +1,7 @@
 import datetime
 from typing import Any
 
-from engines.common.retries import with_retry
+from engines.common.retrier import with_retry
 from engines.contracts.settings import get_settings
 from engines.media_agent.web_search.base import BaseSearchClient
 from engines.media_agent.web_search.search_results import (

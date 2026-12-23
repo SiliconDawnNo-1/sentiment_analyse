@@ -5,14 +5,14 @@ import jieba.analyse
 
 from engines.contracts.evidence import EvidenceRecord, EvidenceDocument, RetrievalMeta
 from engines.contracts.settings import get_settings
-from engines.insight_agent.repositories.db_repository import DatabaseSearchRepository
+from engines.insight_agent.repositories.db_repository import DataBaseSearchRepository
 from engines.insight_agent.repositories.vector_repository import VectorSearchRepository
 from engines.insight_agent.tools.search_results import SearchResult, SearchHit
 
 class InsightRetrievalService:
 
     def __init__(self):
-        self._db_repository = DatabaseSearchRepository()
+        self._db_repository = DataBaseSearchRepository()
         self._vector_repository = (
             VectorSearchRepository() if get_settings().INSIGHT_VECTOR_ENABLED else None
         )

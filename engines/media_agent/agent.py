@@ -3,13 +3,13 @@ import asyncio
 from engines.common.llm import LLMClient
 from engines.common.reports import get_output_dir
 from engines.common.research_graph_runtime import ResearchRunContext, ProgressCallback, handle_research_graph
-from engines.contracts.agent_roles import RoleKey
+from engines.contracts.agent_rules import ROLE_KEY
 from engines.media_agent.graph import build_graph
 
 async def media_agent_handler(
-        role: RoleKey,
-        query: str,
         task_id: str,
+        query: str,
+        role: ROLE_KEY,
         llm_client: LLMClient,
         output_dir: str,
         progress_callback: ProgressCallback | None = None

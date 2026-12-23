@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from engines.contracts.agent_roles import RoleKey
+from engines.contracts.agent_rules import ROLE_KEY
 
 @dataclass(slots=True)
 class SectionDefinition:
@@ -9,7 +9,7 @@ class SectionDefinition:
     media_section_guidance: str
     insight_routing_keywords: tuple[str, ...] = ()
 
-    def section_guidance_for(self, role: RoleKey) -> str:
+    def section_guidance_for(self, role: ROLE_KEY) -> str:
         if role == "insight":
             return self.insight_section_guidance
         if role == "media":
@@ -163,7 +163,7 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
 def find_section_definition(key: str) -> SectionDefinition | None:
     return SECTION_DEFINITIONS.get(key)
 
-def get_section_definitions_for_role(role: RoleKey) -> list[dict[str, str]]:
+def get_section_definitions_for_role(role: ROLE_KEY) -> list[dict[str, str]]:
     return [
         {
             "section_key": section.key,

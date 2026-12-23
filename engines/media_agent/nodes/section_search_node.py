@@ -5,7 +5,7 @@ from typing import Any
 from loguru import logger
 
 from engines.common.research_graph_runtime import ResearchNode, ResearchRunContext
-from engines.contracts.agent_roles import ROLE_INFOS
+from engines.contracts.agent_rules import ROLE_INFOS
 from engines.contracts.evidence import EvidenceRecord
 from engines.media_agent.state import MediaAgentState, MediaSectionState
 from engines.media_agent.web_search import MediaRetrievalService
